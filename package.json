@@ -1,0 +1,36 @@
+{
+  "name": "gondolin-vibe",
+  "version": "0.1.0",
+  "description": "Run Mistral Vibe inside a Gondolin micro-VM with the current directory mounted at /workspace.",
+  "type": "module",
+  "bin": "./bin/gondolin-vibe.mjs",
+  "files": [
+    "bin/",
+    "setup.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "setup": "node setup.mjs",
+    "check": "node bin/gondolin-vibe.mjs --check"
+  },
+  "keywords": [
+    "vibe",
+    "mistral",
+    "gondolin",
+    "sandbox",
+    "vm",
+    "qemu",
+    "microvm",
+    "agent",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@earendil-works/gondolin": "0.14.0"
+  },
+  "license": "MIT",
+  "author": "Henning Schumann"
+}
