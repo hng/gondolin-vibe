@@ -255,6 +255,15 @@ function guestEnv(opts) {
 	return env;
 }
 
+/** `--print-cmd` output lands in terminals and CI logs: never echo credential values. */
+function maskSecrets(env) {
+	const masked = {};
+	for (const [key, value] of Object.entries(env)) {
+		masked[key] = /(API_KEY|_TOKEN|_SECRET)$/i.test(key) ? "<redacted>" : value;
+	}
+	return masked;
+}
+
 function guestArgv(opts) {
 	// The Rust CLI resolves its app-server next to sys.argv[0], so we exec the
 	// shim script that setup.mjs writes into the runtime bin directory.
@@ -296,7 +305,7 @@ async function main() {
 						]),
 						...(store ? [[`${GUEST_HOME}/logs`, `${store} (read-write)`]] : []),
 					]),
-					env: guestEnv(opts),
+					env: maskSecrets(guestEnv(opts)),
 					argv,
 				},
 				null,

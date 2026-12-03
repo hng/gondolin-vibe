@@ -34,6 +34,8 @@ npm link                       # or: live link, edits apply immediately
 
 `--setup` prepares a Linux runtime and a guest image under `~/.cache/gondolin-vibe`, logging each step. It skips anything already built, so re-running is cheap — but it does not refresh what is already there. See [Updating](#updating).
 
+The Linux CPython archive is checked against the release's published `SHA256SUMS` before it is unpacked, and both the interpreter and the wheel set are installed into a staging directory and swapped into place, so a failed or interrupted run cannot masquerade as a finished one.
+
 ## Usage
 
 ```bash
@@ -79,7 +81,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 | `--net-hosts LIST` | comma-separated egress allowlist | all hosts |
 | `--setup` | prepare the runtime and guest image, then exit | |
 | `--check` | boot the guest and print what it sees, then exit | |
-| `--print-cmd` | print image, mounts, env and argv as JSON, then exit | |
+| `--print-cmd` | print image, mounts, env and argv as JSON, then exit (credential values replaced by `<redacted>`) | |
 | `-h`, `--help` | usage | |
 
 ## What the VM can see
@@ -102,7 +104,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 ## What isolation covers
 
 - The guest cannot read `~/.vibe/.env`, `hooks.toml` or any host session history, and cannot write anything in your Vibe home.
-- Credentials come from the environment, not the macOS keychain, which the guest does not have. Export `MISTRAL_API_KEY` before launching; the wrapper forwards `*_API_KEY`, `*_TOKEN`, `*_SECRET` and `VIBE_ACTIVE_MODEL`, and drops Vibe's internal variables.
+- Credentials come from the environment, not the macOS keychain, which the guest does not have. Export `MISTRAL_API_KEY` before launching; the wrapper forwards `*_API_KEY`, `*_TOKEN`, `*_SECRET` and `VIBE_ACTIVE_MODEL`, and drops Vibe's internal variables. `--print-cmd` prints that environment with the forwarded values replaced by `<redacted>`, so its output is safe to paste into an issue.
 - Egress is open by default. Restrict it with `--net-hosts api.mistral.ai,github.com,pypi.org`.
 - For keys that never enter the VM, Gondolin's HTTP layer terminates TLS and holds the real value host-side, substituting placeholders in the guest (its `createHttpHooks`).
 
@@ -124,13 +126,15 @@ VM sessions use their own store, never `~/.vibe/logs`:
 |---|---|
 | the npm package only | `npm i -g gondolin-vibe@latest` |
 | Mistral Vibe itself | `rm -rf ~/.cache/gondolin-vibe/site && gondolin-vibe --setup` |
+| the Linux CPython | `rm -rf ~/.cache/gondolin-vibe/python && gondolin-vibe --setup` |
 | the guest rootfs (base OS updates) | free the image tag, e.g. `gondolin image tag ubuntu-base:latest ubuntu-base:prev`, then `gondolin-vibe --setup` |
 
-- Do not delete `~/.cache/gondolin-vibe` as a shortcut: the session store lives inside it, so you would lose every VM session. Removing `site/` drops only the wheel set; the shims are rewritten on the next `--setup`.
+- Do not delete `~/.cache/gondolin-vibe` as a shortcut: the session store lives inside it, so you would lose every VM session. Removing `site/` drops only the wheel set and removing `python/` drops only the interpreter; the shims are rewritten on the next `--setup`.
 - Vibe cannot be updated from inside a session — the runtime is mounted read-only and the guest disk is discarded on exit, so it has to happen on the host.
 - Which Vibe you are running: `gondolin-vibe --version`, which reaches `vibe --version` in the guest. `--check` instead reports the guest OS and CPython.
 - Resuming after an update works because history is host-side, subject to Vibe's own session-format compatibility between versions.
 - Relocation: `GONDOLIN_VIBE_RUNTIME`, `GONDOLIN_VIBE_IMAGE` and `GONDOLIN_VIBE_OCI_BASE` override the defaults. A different runtime also means different sessions.
+- Pinning (optional): `GONDOLIN_VIBE_PBS_RELEASE` and `GONDOLIN_VIBE_VERSION` pin the downloads. Both float to the newest upstream release by default, and the CPython archive is checksum-verified against its release either way.
 
 ## Limitations
 
@@ -144,6 +148,8 @@ VM sessions use their own store, never `~/.vibe/logs`:
 ## Troubleshooting
 
 - `no Vibe runtime at <dir> - run gondolin-vibe --setup first` — `--setup` has not run, or the runtime was deleted.
+- `checksum mismatch for <asset>` — the downloaded CPython archive does not match the release's `SHA256SUMS`. Re-run `--setup`; if it keeps failing, do not proceed, because either the download or the release itself is suspect.
+- `no python-build-standalone asset for ...` or `unexpected archive layout: no python/ in ...` — upstream changed how its archives are named or packed. Pin a known-good release with `GONDOLIN_VIBE_PBS_RELEASE=<tag>`.
 - `needs mke2fs (e2fsprogs) on PATH` — `brew install e2fsprogs`, or run inside `nix shell nixpkgs#e2fsprogs -c ...`.
 - `needs docker or podman` while building the image — install one, or import a prebuilt image with `gondolin image import`.
 - `Invalid API key` — credentials reach the guest only through the environment; the keychain is not available.

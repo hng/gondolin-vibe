@@ -12,7 +12,8 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -22,10 +23,16 @@ const IMAGE = process.env.GONDOLIN_VIBE_IMAGE ?? "ubuntu-base:latest";
 const OCI_BASE = process.env.GONDOLIN_VIBE_OCI_BASE ?? "ubuntu:24.04";
 const PY_VERSION = "3.14";
 
+// Both downloads float by default, so this tool tracks upstream releases
+// without a gondolin-vibe bump. Set these to pin a specific release; the
+// archive is checksum-verified against the resolved release either way.
+const PBS_RELEASE = process.env.GONDOLIN_VIBE_PBS_RELEASE;
+const VIBE_VERSION = process.env.GONDOLIN_VIBE_VERSION;
+
 const ARCH = process.arch === "arm64" ? "aarch64" : "x86_64";
 // Vibe ships cp312-abi3-manylinux_2_28 wheels only.
 const PLATFORM = ARCH === "aarch64" ? "aarch64-manylinux_2_28" : "x86_64-manylinux_2_28";
-const PSS_TRIPLE = ARCH === "aarch64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
+const PBS_TRIPLE = ARCH === "aarch64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
 
 function log(message) {
 	console.log(`[setup] ${message}`);
@@ -70,31 +77,60 @@ function writeShims() {
 	log(`entry-point shims written to ${binDir}`);
 }
 
+/** Verify an archive against the release's published SHA256SUMS asset. */
+function verifyChecksum(archive, assetName, release) {
+	const sumsAsset = release.assets.find((candidate) => candidate.name === "SHA256SUMS");
+	if (!sumsAsset) fail(`no SHA256SUMS asset in release ${release.tag_name}`);
+	const sums = execFileSync("curl", ["-sSL", sumsAsset.browser_download_url], { encoding: "utf8" });
+	const entry = sums
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/))
+		.find(([, name]) => name?.replace(/^\.\//, "") === assetName);
+	if (!entry) fail(`no SHA256SUMS entry for ${assetName}`);
+	const expected = entry[0].toLowerCase();
+	const actual = createHash("sha256").update(readFileSync(archive)).digest("hex");
+	if (actual !== expected) fail(`checksum mismatch for ${assetName}\n  expected ${expected}\n  got      ${actual}`);
+}
+
 function preparePython() {
 	const pythonBin = path.join(RUNTIME, "python", "bin", "python3");
 	if (existsSync(pythonBin)) {
 		log(`python runtime already present at ${path.join(RUNTIME, "python")}`);
 		return;
 	}
-	const uv = which("uv") ?? fail("uv is required to fetch the Linux CPython (https://astral.sh/uv)");
-	log(`fetching CPython ${PY_VERSION} for ${PSS_TRIPLE}`);
+	which("uv") ?? fail("uv is required to fetch the Linux CPython (https://astral.sh/uv)");
+	const releaseURL = PBS_RELEASE
+		? `https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/${PBS_RELEASE}`
+		: "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest";
+	log(`fetching CPython ${PY_VERSION} (python-build-standalone ${PBS_RELEASE || "latest"}) for ${PBS_TRIPLE}`);
+	// The release listing is megabytes; execFileSync would otherwise truncate at 1 MB.
 	const release = JSON.parse(
-		execFileSync(
-			"curl",
-			["-sSL", "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"],
-			{ encoding: "utf8" },
-		),
+		execFileSync("curl", ["-sSL", releaseURL], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }),
 	);
-	const wanted = new RegExp(`^cpython-${PY_VERSION.replace(".", "\\.")}.*-${PSS_TRIPLE}-install_only\\.tar\\.gz$`);
+	const escaped = PY_VERSION.replaceAll(".", "\\.");
+	const wanted = new RegExp(`^cpython-${escaped}\\.[0-9]+\\+[0-9]+-${PBS_TRIPLE}-install_only\\.tar\\.gz$`);
 	const asset = release.assets.find((candidate) => wanted.test(candidate.name));
-	if (!asset) fail(`no python-build-standalone asset for ${PSS_TRIPLE} in release ${release.tag_name}`);
+	if (!asset) fail(`no python-build-standalone asset for ${PBS_TRIPLE} in release ${release.tag_name}`);
 
 	mkdirSync(RUNTIME, { recursive: true });
 	const archive = path.join(RUNTIME, "python.tar.gz");
 	execFileSync("curl", ["-sSL", "-o", archive, asset.browser_download_url], { stdio: "inherit" });
-	execFileSync("tar", ["xzf", archive, "-C", RUNTIME], { stdio: "inherit" });
-	execFileSync("rm", ["-f", archive]);
-	log(`python runtime ready (${uv})`);
+	verifyChecksum(archive, asset.name, release);
+	// Extract beside the target and swap in: a failed extraction must not leave
+	// a half-populated runtime that later runs mistake for a cache hit.
+	const staging = path.join(RUNTIME, ".python-staging");
+	rmSync(staging, { recursive: true, force: true });
+	mkdirSync(staging, { recursive: true });
+	try {
+		execFileSync("tar", ["xzf", archive, "-C", staging], { stdio: "inherit" });
+		const extracted = path.join(staging, "python");
+		if (!existsSync(extracted)) fail(`unexpected archive layout: no python/ in ${asset.name}`);
+		renameSync(extracted, path.join(RUNTIME, "python"));
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+		rmSync(archive, { force: true });
+	}
+	log(`python runtime ready: CPython ${PY_VERSION} at ${path.join(RUNTIME, "python")}`);
 }
 
 function prepareSite() {
@@ -104,12 +140,24 @@ function prepareSite() {
 		return;
 	}
 	const uv = which("uv") ?? fail("uv is required to install the wheel set (https://astral.sh/uv)");
-	log(`installing mistral-vibe for ${PLATFORM}`);
-	execFileSync(
-		uv,
-		["pip", "install", "--target", siteDir, "--python-platform", PLATFORM, "--python-version", PY_VERSION, "mistral-vibe"],
-		{ stdio: "inherit" },
-	);
+	log(`installing mistral-vibe${VIBE_VERSION ? ` ${VIBE_VERSION}` : ""} for ${PLATFORM}`);
+	const staging = path.join(RUNTIME, ".site-staging");
+	rmSync(staging, { recursive: true, force: true });
+	mkdirSync(staging, { recursive: true });
+	try {
+		execFileSync(
+			uv,
+			["pip", "install", "--target", staging, "--python-platform", PLATFORM, "--python-version", PY_VERSION, VIBE_VERSION ? `mistral-vibe==${VIBE_VERSION}` : "mistral-vibe"],
+			{ stdio: "inherit" },
+		);
+	} catch (error) {
+		rmSync(staging, { recursive: true, force: true });
+		throw error;
+	}
+	// Swap only after the install succeeded: a failed attempt leaves the
+	// previous wheel set in place instead of none at all.
+	rmSync(siteDir, { recursive: true, force: true });
+	renameSync(staging, siteDir);
 	log(`vibe wheel set ready at ${siteDir}`);
 }
 
