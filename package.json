@@ -10,6 +10,12 @@
     "README.md",
     "LICENSE"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hng/gondolin-vibe.git"
+  },
+  "homepage": "https://github.com/hng/gondolin-vibe#readme",
+  "bugs": "https://github.com/hng/gondolin-vibe/issues",
   "scripts": {
     "setup": "node setup.mjs",
     "check": "node bin/gondolin-vibe.mjs --check"
@@ -27,6 +33,9 @@
   ],
   "engines": {
     "node": ">=22.19.0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@earendil-works/gondolin": "0.14.0"
