@@ -5,9 +5,9 @@
  * The host working directory is mounted at /workspace and Vibe runs from a
  * Linux runtime prepared by setup.mjs, so its own read_file/write_file/edit/
  * bash tools execute inside the guest. Nothing from the host Vibe home is
- * mounted wholesale: only skills and plugins (read-only), config.toml
- * (memory-backed, so .env and hooks never cross), and a VM-private session
- * store that host sessions never touch.
+ * mounted wholesale: only skills and plugins (read-only), config.toml and a
+ * generated AGENTS.md (memory-backed, so .env and hooks never cross), and a
+ * VM-private session store that host sessions never touch.
  */
 
 import { execFileSync } from "node:child_process";
@@ -199,6 +199,25 @@ function configContent(opts) {
 	return readFileSync(file, "utf8");
 }
 
+/**
+ * Standing instructions for the guest's Vibe, which renders them into its
+ * system prompt from $VIBE_HOME/AGENTS.md. Vibe has no hook that can rewrite
+ * the system prompt, so this file is how the agent learns it is sandboxed.
+ */
+function sandboxInstructions(opts) {
+	return `# Sandbox notice
+
+Current working directory: ${GUEST_WORKSPACE} (Gondolin micro-VM; the host's ${opts.workspace} is mounted here)
+
+You are running inside a Gondolin micro-VM, not directly on the user's machine.
+
+- ${GUEST_WORKSPACE} and the host directory ${opts.workspace} are the same files: what you write there persists on the user's disk. Everything else in this VM is scratch space and is gone when Vibe exits, including /root, /tmp and the guest's own ~/.vibe. Do not tell the user you saved work outside ${GUEST_WORKSPACE}.
+- The host's keychain, host processes, host session history and host ~/.vibe/.env are unreachable from here. Credentials reach you only as environment variables.
+- Your skills, plugins and config.toml are read-only or served from guest memory, so changes to them last only for this session.
+- Commands you run execute inside the VM, in its own Ubuntu userspace: host-only tooling (macOS binaries, brew, the keychain) is not available.
+`;
+}
+
 async function buildMounts(opts) {
 	const mounts = {
 		[GUEST_WORKSPACE]: new RealFSProvider(opts.workspace),
@@ -206,15 +225,14 @@ async function buildMounts(opts) {
 		[opts.runtime]: new ReadonlyProvider(new RealFSProvider(opts.runtime)),
 	};
 
-	// config.toml only: a memory-backed home keeps .env, hooks.toml and the
-	// rest of the host Vibe home out of the guest. Guest writes to it (caches,
-	// history) stay in memory and die with the VM.
+	// config.toml and the sandbox notice only: a memory-backed home keeps .env,
+	// hooks.toml and the rest of the host Vibe home out of the guest. Guest
+	// writes to it (caches, history) stay in memory and die with the VM.
 	const config = configContent(opts);
-	if (config !== null) {
-		const home = new MemoryProvider();
-		await home.writeFile("/config.toml", config);
-		mounts[GUEST_HOME] = home;
-	}
+	const home = new MemoryProvider();
+	if (config !== null) await home.writeFile("/config.toml", config);
+	await home.writeFile("/AGENTS.md", sandboxInstructions(opts));
+	mounts[GUEST_HOME] = home;
 
 	for (const [guestPath, hostPath, readonly] of sharedDirs(opts)) {
 		mounts[guestPath] = readonly
@@ -298,7 +316,7 @@ async function main() {
 					mounts: Object.fromEntries([
 						[GUEST_WORKSPACE, `${opts.workspace} (read-write)`],
 						[opts.runtime, `${opts.runtime} (read-only)`],
-						...(configContent(opts) !== null ? [[GUEST_HOME, "config.toml only (in memory)"]] : []),
+						[GUEST_HOME, configContent(opts) !== null ? "config.toml + AGENTS.md (in memory)" : "AGENTS.md only (in memory)"],
 						...sharedDirs(opts).map(([guestPath, hostPath, readonly]) => [
 							guestPath,
 							`${hostPath} (${readonly ? "read-only" : "read-write"})`,
@@ -354,6 +372,7 @@ async function main() {
 				`echo 'workspace:'; ls ${quote(GUEST_WORKSPACE)} | head -5`,
 				`echo 'guest vibe home:'; ls -a ${quote(GUEST_HOME)} 2>&1 | head -8`,
 				`echo 'config mounted:'; head -1 ${quote(`${GUEST_HOME}/config.toml`)} 2>&1`,
+				`echo 'sandbox notice:'; head -1 ${quote(`${GUEST_HOME}/AGENTS.md`)} 2>&1`,
 				"echo 'secrets present:'; test -e " + quote(`${GUEST_HOME}/.env`) + " && echo 'ENV VISIBLE' || echo 'no .env'",
 				"echo 'hooks present:'; test -e " + quote(`${GUEST_HOME}/hooks.toml`) + " && echo 'HOOKS VISIBLE' || echo 'no hooks.toml'",
 				`echo 'skills:'; ls ${quote(`${GUEST_HOME}/skills`)} 2>/dev/null | wc -l`,

@@ -90,6 +90,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 |---|---|---|
 | `/workspace` | the directory you start in | read-write |
 | `~/.vibe/config.toml` | your `config.toml`, read at startup | in memory |
+| `~/.vibe/AGENTS.md` | the sandbox notice the wrapper writes | in memory |
 | `~/.vibe/skills` | host skills | read-only |
 | `~/.vibe/plugins` | installed plugins | read-only |
 | `~/.agents/skills` | shared Agent Skills | read-only |
@@ -97,6 +98,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 
 - Nothing else from your Vibe home crosses. The guest's `HOME` is `/root` with its own guest-local `~/.vibe`, so caches, history and `vibehistory` die with the VM.
 - `config.toml` is read once at startup and served in memory, because Gondolin cannot mount a single file. Guest writes to it never reach your host.
+- `~/.vibe/AGENTS.md` is written by the wrapper, never read from your host. Vibe has no hook that can rewrite its system prompt, but it renders this file into the prompt as user-level instructions — so that is where the agent is told it runs in a VM, that `/workspace` is your directory mounted in, and that everything else is scratch space. It is written even with `--no-vibe-home` and `--no-config`, since it comes from the wrapper rather than from your Vibe home.
 - `hooks.toml` is not shared on purpose: hooks are host tooling that does not exist in the guest.
 - `--trust` is passed for `/workspace`, so the project's own `.vibe/config.toml`, skills and hooks load inside the VM.
 - The guest root disk is copy-on-write: changes outside `/workspace`, the read-only mounts and the session store are discarded when Vibe exits.
