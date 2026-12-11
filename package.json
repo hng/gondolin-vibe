@@ -1,6 +1,6 @@
 {
   "name": "gondolin-vibe",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run Mistral Vibe inside a Gondolin micro-VM with the current directory mounted at /workspace.",
   "type": "module",
   "bin": "./bin/gondolin-vibe.mjs",

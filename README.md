@@ -8,7 +8,7 @@ Inspired by the [Gondolin extension for pi](https://github.com/earendil-works/pi
 
 Your skills, plugins and `config.toml` cross into the VM — read-only, plus a session store kept on your host. `.env`, `hooks.toml` and host session history stay out of the guest.
 
-Experimental (0.1.0): behaviour and options may still change.
+Experimental (0.2.0): behaviour and options may still change.
 
 ## Requirements
 
