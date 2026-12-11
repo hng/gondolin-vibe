@@ -2,7 +2,7 @@
 
 Run [Mistral Vibe](https://github.com/mistralai/mistral-vibe) and all of its tools inside a [Gondolin](https://github.com/earendil-works/gondolin) micro-VM.
 
-The agent's `read_file`, `write_file`, `edit`, `grep` and `bash` calls run in the guest, not on your machine. It sees a normal Vibe install; every command and file operation happens in the sandbox. The directory you start in is mounted at `/workspace`, so its edits land on your host; anything it writes elsewhere in the guest filesystem is discarded when the VM exits.
+The agent's `read_file`, `write_file`, `edit`, `grep` and `bash` calls run in the guest, not on your machine. It sees a normal Vibe install; every command and file operation happens in the sandbox. The directory you start in is mounted at `/workspace`, so its edits land on your host; anything it writes elsewhere in the guest filesystem is discarded when the VM exits, apart from the host directories you add with `--mount`.
 
 Inspired by the [Gondolin extension for pi](https://github.com/earendil-works/pi/tree/c4031cfac9e6cea7141c73dc2548c5c2eef301fd/packages/coding-agent/examples/extensions/gondolin), which sandboxes pi's built-in tools the same way.
 
@@ -52,6 +52,9 @@ gondolin-vibe --resume
 # work on another project
 gondolin-vibe --workspace ~/src/other
 
+# plus a second directory, read-only, and a checkout shadowing a subdirectory
+gondolin-vibe --mount ~/src/shared:ro --mount ~/src/lib:/workspace/vendor
+
 # without starting Vibe: probe the guest, or show the invocation
 gondolin-vibe --check
 gondolin-vibe --print-cmd
@@ -64,6 +67,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 | Option | Meaning | Default |
 |---|---|---|
 | `--workspace DIR` | host directory mounted at `/workspace` | current directory |
+| `--mount HOST[:GUEST][:ro]` | also mount a host directory; `GUEST` defaults to `/mnt/<name>`, is absolute, and a path under `/workspace` shadows that subtree (repeatable) | |
 | `--vibe-home DIR` | host Vibe home to read config, skills and plugins from | `$VIBE_HOME` or `~/.vibe` |
 | `--no-vibe-home` | share nothing from the host Vibe home | |
 | `--no-config` | do not share `config.toml` | shared |
@@ -89,6 +93,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 | Guest path | Host source | Mode |
 |---|---|---|
 | `/workspace` | the directory you start in | read-write |
+| `/mnt/<name>`, or the `--mount` guest path | extra host directories from `--mount` | read-write, or read-only with `:ro` |
 | `~/.vibe/config.toml` | your `config.toml`, read at startup | in memory |
 | `~/.vibe/AGENTS.md` | the sandbox notice the wrapper writes | in memory |
 | `~/.vibe/skills` | host skills | read-only |
@@ -101,6 +106,7 @@ Anything the wrapper does not recognise, and everything after `--`, is passed to
 - `~/.vibe/AGENTS.md` is written by the wrapper, never read from your host. Vibe has no hook that can rewrite its system prompt, but it renders this file into the prompt as user-level instructions — so that is where the agent is told it runs in a VM, that `/workspace` is your directory mounted in, and that everything else is scratch space. It is written even with `--no-vibe-home` and `--no-config`, since it comes from the wrapper rather than from your Vibe home.
 - `hooks.toml` is not shared on purpose: hooks are host tooling that does not exist in the guest.
 - `--trust` is passed for `/workspace`, so the project's own `.vibe/config.toml`, skills and hooks load inside the VM.
+- Extra `--mount` paths are listed in the sandbox notice too, so the agent knows which of them are your files and which are read-only.
 - The guest root disk is copy-on-write: changes outside `/workspace`, the read-only mounts and the session store are discarded when Vibe exits.
 
 ## What isolation covers

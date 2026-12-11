@@ -2,17 +2,18 @@
 /**
  * Run Mistral Vibe inside a Gondolin micro-VM.
  *
- * The host working directory is mounted at /workspace and Vibe runs from a
- * Linux runtime prepared by setup.mjs, so its own read_file/write_file/edit/
- * bash tools execute inside the guest. Nothing from the host Vibe home is
- * mounted wholesale: only skills and plugins (read-only), config.toml and a
- * generated AGENTS.md (memory-backed, so .env and hooks never cross), and a
- * VM-private session store that host sessions never touch.
+ * The host working directory is mounted at /workspace, plus any extra host
+ * directory given with --mount, and Vibe runs from a Linux runtime prepared by
+ * setup.mjs, so its own read_file/write_file/edit/bash tools execute inside the
+ * guest. Nothing from the host Vibe home is mounted wholesale: only skills and
+ * plugins (read-only), config.toml and a generated AGENTS.md (memory-backed, so
+ * .env and hooks never cross), and a VM-private session store that host sessions
+ * never touch.
  */
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -36,6 +37,9 @@ vibe unchanged, e.g. \`gondolin-vibe -p "fix the tests"\`.
 
 Wrapper options:
   --workspace DIR        Host directory to mount at ${GUEST_WORKSPACE} (default: cwd)
+  --mount HOST[:GUEST][:ro]
+                         Also mount a host directory, writable unless :ro
+                         (repeatable); GUEST must be absolute, default /mnt/<name>
   --vibe-home DIR        Host Vibe home to read config, skills, plugins from
                          (default: $VIBE_HOME or ~/.vibe)
   --no-vibe-home         Share nothing from the host Vibe home
@@ -63,9 +67,40 @@ function fail(message) {
 	process.exit(1);
 }
 
+/**
+ * `--mount HOST[:GUEST][:ro]`: another host directory exposed to the guest.
+ * GUEST defaults to /mnt/<basename>; one under /workspace shadows that subtree
+ * of the workspace mount. Writable unless the mode is `ro`.
+ */
+function parseMountSpec(spec) {
+	const parts = spec.split(":");
+	if (parts.length > 3) fail(`--mount ${spec}: expected HOST[:GUEST][:ro]`);
+	const [rawHost, second, third] = parts;
+	const host = path.resolve(rawHost);
+	const isMode = (value) => value === "ro" || value === "rw";
+	// `HOST:ro` sets the mode with the default guest path, rather than mounting
+	// at a guest path literally named "ro".
+	const bareMode = second !== undefined && third === undefined && isMode(second);
+	const guest = second === undefined || bareMode ? path.posix.join("/mnt", path.basename(host)) : second;
+	const mode = bareMode ? second : third;
+	if (mode !== undefined && !isMode(mode)) fail(`--mount ${spec}: mode must be ro or rw`);
+	if (!guest.startsWith("/")) fail(`--mount ${spec}: guest path must be absolute`);
+	const normalized = path.posix.normalize(guest);
+	if (normalized === "/") fail(`--mount ${spec}: cannot mount over /`);
+	let stat;
+	try {
+		stat = statSync(host);
+	} catch {
+		fail(`--mount ${spec}: no such directory ${host}`);
+	}
+	if (!stat.isDirectory()) fail(`--mount ${spec}: not a directory ${host}`);
+	return { host, guest: normalized, readonly: mode === "ro" };
+}
+
 function parseArgs(argv) {
 	const opts = {
 		workspace: process.cwd(),
+		mounts: [],
 		vibeHome: process.env.VIBE_HOME || path.join(os.homedir(), ".vibe"),
 		mountVibeHome: true,
 		shareConfig: true,
@@ -123,6 +158,13 @@ function parseArgs(argv) {
 			flags[arg]();
 			continue;
 		}
+		// Repeatable, so it cannot go through takesValue's single-slot map.
+		if (arg === "--mount") {
+			const value = argv[++i];
+			if (value === undefined) fail("--mount requires a value");
+			opts.mounts.push(value);
+			continue;
+		}
 		if (takesValue[arg]) {
 			const value = argv[++i];
 			if (value === undefined) fail(`${arg} requires a value`);
@@ -138,6 +180,17 @@ function parseArgs(argv) {
 	if (opts.mountVibeHome) opts.vibeHome = path.resolve(opts.vibeHome);
 	opts.runtime = path.resolve(opts.runtime);
 	if (opts.sessionsDir) opts.sessionsDir = path.resolve(opts.sessionsDir);
+
+	// Guest paths the wrapper owns, so `--mount` cannot shadow the workspace,
+	// the guest home, the read-only skills or the session store.
+	opts.mounts = opts.mounts.map(parseMountSpec);
+	const taken = new Set([GUEST_WORKSPACE, opts.runtime, GUEST_HOME, `${GUEST_HOME}/logs`]);
+	for (const [guestPath] of sharedDirs(opts)) taken.add(guestPath);
+	if (sessionStore(opts) === null) taken.delete(`${GUEST_HOME}/logs`);
+	for (const mount of opts.mounts) {
+		if (taken.has(mount.guest)) fail(`--mount ${mount.guest}: already mounted`);
+		taken.add(mount.guest);
+	}
 	return opts;
 }
 
@@ -205,13 +258,21 @@ function configContent(opts) {
  * the system prompt, so this file is how the agent learns it is sandboxed.
  */
 function sandboxInstructions(opts) {
+	const extra = opts.mounts.length
+		? `\n${opts.mounts
+				.map(
+					({ host, guest, readonly }) =>
+						`- ${guest} is the host directory ${host}${readonly ? ", mounted read-only" : "; writes there persist on the user's disk too"}.`,
+				)
+				.join("\n")}\n`
+		: "";
 	return `# Sandbox notice
 
 Current working directory: ${GUEST_WORKSPACE} (Gondolin micro-VM; the host's ${opts.workspace} is mounted here)
 
 You are running inside a Gondolin micro-VM, not directly on the user's machine.
 
-- ${GUEST_WORKSPACE} and the host directory ${opts.workspace} are the same files: what you write there persists on the user's disk. Everything else in this VM is scratch space and is gone when Vibe exits, including /root, /tmp and the guest's own ~/.vibe. Do not tell the user you saved work outside ${GUEST_WORKSPACE}.
+- ${GUEST_WORKSPACE} and the host directory ${opts.workspace} are the same files: what you write there persists on the user's disk. Everything else in this VM is scratch space and is gone when Vibe exits, including /root, /tmp and the guest's own ~/.vibe. Do not tell the user you saved work outside ${GUEST_WORKSPACE}.${extra}
 - The host's keychain, host processes, host session history and host ~/.vibe/.env are unreachable from here. Credentials reach you only as environment variables.
 - Your skills, plugins and config.toml are read-only or served from guest memory, so changes to them last only for this session.
 - Commands you run execute inside the VM, in its own Ubuntu userspace: host-only tooling (macOS binaries, brew, the keychain) is not available.
@@ -245,6 +306,15 @@ async function buildMounts(opts) {
 		mkdirSync(store, { recursive: true });
 		// Deeper than the memory-backed home, so it shadows it.
 		mounts[`${GUEST_HOME}/logs`] = new RealFSProvider(store);
+	}
+
+	// Extra host directories. Longest-path matching means a guest path under
+	// /workspace shadows that subtree instead of clashing with the workspace
+	// mount, so `--mount lib:/workspace/vendor` works.
+	for (const { host, guest, readonly } of opts.mounts) {
+		if (mounts[guest]) fail(`--mount ${guest}: already mounted`);
+		const provider = new RealFSProvider(host);
+		mounts[guest] = readonly ? new ReadonlyProvider(provider) : provider;
 	}
 	return mounts;
 }
@@ -315,6 +385,10 @@ async function main() {
 					image: opts.image,
 					mounts: Object.fromEntries([
 						[GUEST_WORKSPACE, `${opts.workspace} (read-write)`],
+						...opts.mounts.map(({ host, guest, readonly }) => [
+							guest,
+							`${host} (${readonly ? "read-only" : "read-write"})`,
+						]),
 						[opts.runtime, `${opts.runtime} (read-only)`],
 						[GUEST_HOME, configContent(opts) !== null ? "config.toml + AGENTS.md (in memory)" : "AGENTS.md only (in memory)"],
 						...sharedDirs(opts).map(([guestPath, hostPath, readonly]) => [
